@@ -2,26 +2,34 @@ name: Supabase Database Activity
 
 on:
   schedule:
-    # Three database reads per day help keep the free project active.
+    # Check both services three times a day, including when classes are on break.
     - cron: '7 2,10,18 * * *'
   workflow_dispatch:
+
+permissions: {}
 
 jobs:
   check-database:
     runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      SUPABASE_URL: https://yjztwkabtooxxedrqmrq.supabase.co
+      SUPABASE_PUBLISHABLE_KEY: sb_publishable_nk_U2ZoSiQ-oRvg5sVlsFA_OLPLh-cj
     steps:
-      - name: Read a row through the database API
-        env:
-          SUPABASE_URL: https://yjztwkabtooxxedrqmrq.supabase.co
-          SUPABASE_PUBLISHABLE_KEY: sb_publishable_nk_U2ZoSiQ-oRvg5sVlsFA_OLPLh-cj
+      - name: Check database response and anonymous access
         run: |
           set -euo pipefail
-          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-            --connect-timeout 10 --max-time 30 --retry 2 --retry-delay 5 \
-            --header "apikey: $SUPABASE_PUBLISHABLE_KEY" \
-            "$SUPABASE_URL/rest/v1/courses?select=id&limit=1")
-          echo "Supabase courses query: HTTP $status"
-          if [ "$status" != "200" ]; then
-            echo "::error::Supabase database request failed (HTTP $status)"
-            exit 1
-          fi
+          curl --fail --silent --show-error --connect-timeout 10 --max-time 20 \
+            --retry 2 --retry-delay 5 --header "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+            "$SUPABASE_URL/rest/v1/courses?select=id&limit=1" \
+            | jq --exit-status 'type == "array" and length == 0' >/dev/null
+          echo "Database query succeeded. No course data returned to anonymous users."
+      - name: Check Supabase Auth
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --connect-timeout 10 --max-time 20 \
+            --retry 2 --retry-delay 5 --header "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+            "$SUPABASE_URL/auth/v1/health" \
+            | jq --exit-status '.name == "GoTrue" and (.version | type == "string")' >/dev/null
+          echo "Supabase Auth health check succeeded."
