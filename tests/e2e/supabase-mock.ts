@@ -11,11 +11,43 @@ const attendance_logs = [
   { id: "log-1", student_id: "student-1", course_id: "course-1", date: "2026-10-25", time: "09:00", status: "Present", notes: null, marked_by: "e2e" },
   { id: "log-2", student_id: "student-2", course_id: "course-1", date: "2026-10-25", time: "09:00", status: "Absent", notes: null, marked_by: "e2e" },
 ];
-const tables: Record<string, any[]> = { courses, students, attendance_logs, app_records: courses.map(c => ({kind:'schedule', id:c.id, course_id:c.id, payload:{revision:'initial', updatedAt:'2026-10-26', meetings:[{id:`meeting-${c.id}`,date:'2026-10-26',topic:'מפגש בדיקה',status:'scheduled'}]}})) };
+const tables: Record<string, any[]> = { courses, students, attendance_logs, student_changes: [], app_records: courses.map(c => ({kind:'schedule', id:c.id, course_id:c.id, payload:{revision:'initial', updatedAt:'2026-10-26', meetings:[{id:`meeting-${c.id}`,date:'2026-10-26',topic:'מפגש בדיקה',status:'scheduled'}]}})) };
 const saved = sessionStorage.getItem('e2e-database');
 if (saved) for (const [name, rows] of Object.entries(JSON.parse(saved))) tables[name].splice(0, tables[name].length, ...(rows as any[]));
+for (const student of tables.students) student.revision ??= 0;
 const persist = () => sessionStorage.setItem('e2e-database', JSON.stringify(tables));
 const session = { access_token: "e2e", user: { id: "e2e-user", email: sessionStorage.getItem('e2e-user-email') ?? "rotman555@gmail.com" } };
+
+// Mirror the database triggers separately from the client so reloads and actor changes are observable.
+function writeStudent(previous: any, values: any, actor = session.user.email) {
+  const next = previous
+    ? { ...previous, ...values }
+    : { id: crypto.randomUUID(), active: true, ...values, left_at: null, revision: 0 };
+  const destination = courses.find(c => c.id === next.course_id);
+  const transferred = previous && previous.course_id !== next.course_id;
+  if ((!previous || transferred || (!previous.active && next.active)) && !destination?.active) {
+    return { data: null, error: { code: '23514', message: 'Course is archived' } };
+  }
+  const fields = previous ? ['name', 'email', 'course_id', 'active', 'left_at']
+    .filter(key => (previous[key] ?? null) !== (next[key] ?? null)) : [];
+  if (!previous || fields.length) {
+    if (previous) next.revision++;
+    let action = 'edited';
+    if (!previous) action = 'created';
+    else if (transferred) action = 'transferred';
+    else if (fields.includes('left_at')) action = next.left_at ? 'left' : 'rejoined';
+    else if (fields.includes('active')) action = next.active ? 'activated' : 'deactivated';
+    tables.student_changes.push({
+      id: tables.student_changes.length + 1, student_id: next.id, changed_at: new Date().toISOString(),
+      actor, action, changed_fields: fields,
+      from_course: courses.find(c => c.id === previous?.course_id)?.name ?? null, to_course: destination?.name ?? null,
+    });
+  }
+  if (previous) Object.assign(previous, next);
+  else tables.students.push(next);
+  return { data: [{ id: next.id }], error: null };
+}
+
 function query(table: string) {
   let action = "select"; let payload: any; let opts: any = {};
   const filters: ((r: any) => boolean)[] = [];
@@ -37,8 +69,21 @@ function query(table: string) {
         sessionStorage.removeItem('e2e-slow-finish'); await new Promise(resolve=>setTimeout(resolve,400));
       }
       const failKey = table === 'courses' ? 'e2e-fail-course' : `e2e-fail-${table}`;
+      if (table === 'student_changes' && sessionStorage.getItem(failKey)) return { data: null, error: { message: 'History unavailable' } };
       if (action !== 'select' && sessionStorage.getItem(failKey)) { sessionStorage.removeItem(failKey); return { data: null, error: { message: 'Simulated database rejection', code: '42501' } }; }
       const rows = tables[table] ?? [];
+      if (table === 'students' && action === 'insert') return writeStudent(null, payload);
+      if (table === 'students' && action === 'update') {
+        const concurrentId = sessionStorage.getItem('e2e-concurrent-student');
+        const concurrent = rows.find(r => r.id === concurrentId);
+        if (concurrent) {
+          sessionStorage.removeItem('e2e-concurrent-student');
+          writeStudent(concurrent, { name: 'יעל כהן לוי' }, 'dotanhaim@gmail.com');
+        }
+        const matches = rows.filter(r => filters.every(f => f(r)));
+        if (matches.length !== 1) return { data: [], error: null };
+        return writeStudent(matches[0], payload);
+      }
       if (table === 'app_records' && action === 'update' && payload?.kind === 'schedule' && sessionStorage.getItem('e2e-concurrent-schedule')) {
         sessionStorage.removeItem('e2e-concurrent-schedule');
         const current = rows.find(r => r.kind === 'schedule' && r.id === payload.id);

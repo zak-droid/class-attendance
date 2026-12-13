@@ -359,7 +359,7 @@ export function generateCourseAttendanceCSV(
     const row: string[] = [
       escapeCsvCell(student.name),
       escapeCsvCell(student.email || ""),
-      student.courseId !== course.id ? "הועבר/ה לקורס אחר" : student.active ? "פעיל" : "לא פעיל",
+      student.courseId !== course.id ? "הועבר/ה לקורס אחר" : student.active ? "פעיל" : student.leftAt ? "עזב/ה את הקורס" : "לא פעיל",
       stats.totalSessions ? `${stats.attendancePercentage}%` : "אין נתונים",
       escapeCsvCell(cert.statusLabel),
       hasPeer ? "בוצע" : "לא בוצע",

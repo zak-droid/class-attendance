@@ -39,6 +39,18 @@ export interface Student {
   email?: string;
   courseId: string;
   active: boolean;
+  leftAt?: string;
+  revision?: number;
+}
+
+export interface StudentChange {
+  id: string;
+  changedAt: string;
+  actor: string;
+  action: "created" | "edited" | "transferred" | "left" | "rejoined" | "deactivated" | "activated";
+  fromCourse: string | null;
+  toCourse: string | null;
+  changedFields: string[];
 }
 
 export interface AttendanceLog {

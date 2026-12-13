@@ -2,7 +2,7 @@ import { readAllRows } from './paginated-read';
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { fetchSharedRecords, saveSharedRecord } from "./shared-records";
 import { supabase } from "./supabase";
-import type { AppData, AttendanceLog, AttendanceStatus, Course, LessonLog, Student } from "./types";
+import type { AppData, AttendanceLog, AttendanceStatus, Course, LessonLog, Student, StudentChange } from "./types";
 import {
   applyPendingActionsToData,
   getCachedAppData,
@@ -34,7 +34,7 @@ export async function fetchAppData(): Promise<AppData> {
     const db = client();
     const [courses, students, attendance] = await Promise.all([
       readAllRows<any>((from,to) => db.from("courses").select("id,name,description,active").order("id").range(from,to)),
-      readAllRows<any>((from,to) => db.from("students").select("id,name,email,course_id,active").order("id").range(from,to)),
+      readAllRows<any>((from,to) => db.from("students").select("id,name,email,course_id,active,left_at,revision").order("id").range(from,to)),
       readAllRows<any>((from,to) => db.from("attendance_logs").select("id,student_id,course_id,date,time,status,notes,marked_by").order("date", { ascending: false }).order("id").range(from,to)),
     ]);
 
@@ -53,6 +53,8 @@ export async function fetchAppData(): Promise<AppData> {
         email: row.email ?? undefined,
         courseId: row.course_id,
         active: row.active,
+        leftAt: row.left_at ?? undefined,
+        revision: row.revision,
       })),
       attendance: attendance.map((row) => ({
         id: row.id,
@@ -108,7 +110,8 @@ export async function saveLessonLog(lesson: LessonLog): Promise<void> {
 export async function addStudentAttendance(student: Student, date: string, status: AttendanceStatus): Promise<void> {
   if (!isOnline()) throw new Error('נדרש חיבור להוספת תלמיד למפגש.');
   const {error} = await client().from('attendance_logs').upsert({student_id:student.id, course_id:student.courseId, date, time:new Date().toTimeString().slice(0,5), status}, {onConflict:'student_id,course_id,date',ignoreDuplicates:true});
-  if(error) throw new Error(error.message);
+  if (error?.code === "23514") throw new Error("לא ניתן להוסיף נוכחות. יש לבדוק אם התלמיד עדיין פעיל בכיתה ולרענן את הרשימה.");
+  if (error) throw new Error(error.message);
 }
 
 export async function setCourseActive(courseId: string, active: boolean): Promise<void> {
@@ -121,29 +124,53 @@ export async function setCourseActive(courseId: string, active: boolean): Promis
   if (error) throw error;
 }
 
-export async function saveStudent(student: Student): Promise<void> {
-  const { error } = await client()
-    .from("students")
-    .upsert({
-      id: student.id,
-      name: student.name,
-      email: student.email ?? null,
-      course_id: student.courseId,
-      active: student.active,
-    })
-    .select("id")
-    .single();
-  if (error) throw error;
+function checkStudentWrite(error: { code: string; message: string } | null) {
+  if (!error) return;
+  if (error.code === "PGRST116") throw new Error("הרשומה השתנתה מאז פתיחת המסך. יש לרענן ולבדוק את הפרטים לפני שמירה נוספת.");
+  if (error.code === "23514") throw new Error(error.message);
+  throw error;
 }
 
-export async function setStudentActive(studentId: string, active: boolean): Promise<void> {
+// Match the snapshot shown in the dialog, including changes made by other teachers.
+async function updateStudent(original: Student, changes: Record<string, unknown>): Promise<void> {
   const { error } = await client()
     .from("students")
-    .update({ active })
-    .eq("id", studentId)
+    .update(changes)
+    .eq("id", original.id)
+    .eq("course_id", original.courseId)
+    .eq("active", original.active)
+    .eq("revision", original.revision ?? 0)
     .select("id")
     .single();
-  if (error) throw error;
+  checkStudentWrite(error);
+}
+
+export async function saveStudent(student: Student, original?: Student): Promise<void> {
+  const details = { name: student.name, email: student.email ?? null, course_id: student.courseId };
+  if (original) return updateStudent(original, details);
+  const { error } = await client().from("students")
+    .insert({ id: student.id, ...details, active: student.active }).select("id").single();
+  checkStudentWrite(error);
+}
+
+export async function changeEnrollment(student: Student, action: "leave" | "rejoin" | "deactivate" | "activate"): Promise<void> {
+  const active = action === "rejoin" || action === "activate";
+  await updateStudent(student, { active, left_at: action === "leave" ? new Date().toISOString() : null });
+}
+
+export async function getStudentHistory(studentId: string): Promise<StudentChange[]> {
+  type ChangeRow = {
+    id: string; actor: string; action: StudentChange["action"]; changed_at: string;
+    from_course: string | null; to_course: string | null; changed_fields: string[];
+  };
+  const rows = await readAllRows<ChangeRow>((from, to) => client().from("student_changes")
+    .select("id,student_id,changed_at,actor,action,from_course,to_course,changed_fields")
+    .eq("student_id", studentId)
+    .order("changed_at", { ascending: false }).order("id", { ascending: false }).range(from, to));
+  return rows.map(row => ({
+    id: row.id, actor: row.actor, action: row.action, changedAt: row.changed_at,
+    fromCourse: row.from_course, toCourse: row.to_course, changedFields: row.changed_fields,
+  }));
 }
 
 export async function createTodayAttendance(courseId: string, date: string, time: string): Promise<void> {

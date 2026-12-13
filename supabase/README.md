@@ -1,5 +1,13 @@
 # Database
 
+## Student enrollment and audit history (2026-12-13)
+
+Apply `migrations/20261213152401_student_enrollment_history.sql` before releasing the corresponding frontend. It adds server-managed departure timestamps and revisions. Previously inactive students retain their status. A departure leaves the student in the original course and preserves existing marks. A return clears the current departure timestamp. Both events remain in `student_changes`.
+
+Approved teachers can read the enrollment journal. Triggers record the account, server time, action, course names and changed field names. Events begin at installation. Archived courses cannot receive new or transferred students, and newly inserted marks require active enrollment. Existing marks can still be corrected.
+
+Run `tests/student_enrollment.sql` as the database owner with at least two approved teacher accounts. It exercises the authenticated role, checks RLS and rolls back all test writes. The test uses synthetic courses and students.
+
 
 ## Shared daily workflows (2026-10-26)
 

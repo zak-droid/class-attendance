@@ -162,7 +162,9 @@ test("teacher-first auth-gated flow, synced Today production copy, and schema st
   assert.match(components, /function FinishAttendanceBar/);
   assert.match(components, /pb-\[calc\(7\.25rem\+env\(safe-area-inset-bottom\)\)\]/);
 
-  assert.match(page, /function StudentActions/);
+  assert.match(page, /<StudentRow/);
+  assert.match(page, /<EnrollmentModal/);
+  assert.match(page, /<StudentChangesModal/);
   assert.match(page, /useState<AppTab>\("today"\)/);
   assert.match(page, /moreView === "menu"/);
   assert.match(page, /title="ניהול קורסים"/);
@@ -721,4 +723,7 @@ test("CSV includes custom obligations, feedback, attendance notes and transferre
   const csv=generateCourseAttendanceCSV(course,[student],logs,subs,tasks);
   assert.match(csv,/יעל כהן/); assert.match(csv,/100%/); assert.match(csv,/הועבר\/ה לקורס אחר/);
   assert.match(csv,/"מטלה, נוספת"/); assert.match(csv,/הערת נוכחות/); assert.match(csv,/"משוב, עם פסיק"/);
+  const left = generateCourseAttendanceCSV(course,[{...student,courseId:'c',active:false,leftAt:'2026-10-06T12:00:00Z'}],logs,subs,tasks);
+  assert.ok(left.includes('עזב/ה את הקורס'));
+  assert.match(left,/יעל כהן/); assert.match(left,/100%/); assert.match(left,/הערת נוכחות/);
 });

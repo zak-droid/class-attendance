@@ -5,6 +5,7 @@ import type { Session } from "@supabase/supabase-js";
 import { MeetingPicker } from "./MeetingPicker";
 import { useAppUpdates } from "./useAppUpdates";
 import { ScheduleModal } from "./ScheduleModal";
+import { EnrollmentModal, StudentChangesModal, StudentRow } from "./StudentManagement";
 import { meetingOn } from "./schedule";
 import { saveCourseSchedule, saveSharedRecord } from "./shared-records";
 import { AuthScreen } from "./AuthScreen";
@@ -28,7 +29,6 @@ import {
   saveCourse,
   saveStudent,
   setCourseActive,
-  setStudentActive,
   subscribeToSharedData,
   syncPendingQueue,
   updateAttendanceLog,
@@ -91,6 +91,8 @@ type ModalState =
   | { type: "meeting-picker" }
   | { type: "course"; course?: Course }
   | { type: "student"; student?: Student; initialCourseId?: string }
+  | { type: "enrollment"; student: Student }
+  | { type: "student-changes"; student: Student }
   | { type: "import"; initialCourseId?: string }
   | null;
 
@@ -355,9 +357,9 @@ export default function Home() {
   );
 
   const handleToggleSubmission = useCallback(
-    async (studentId: string, taskId: string, completed: boolean) => {
+    async (studentId: string, taskId: string, completed: boolean, cardCourseId?: string) => {
       const student = data.students.find((s) => s.id === studentId);
-      const courseId = student?.courseId ?? selectedTasksCourseId ?? "";
+      const courseId = cardCourseId ?? student?.courseId ?? selectedTasksCourseId ?? "";
       const existing = submissions.find((s) => s.studentId === studentId && s.taskId === taskId);
       const submission: StudentTaskSubmission = {
         id: `${studentId}_${taskId}`,
@@ -498,16 +500,6 @@ export default function Home() {
       notify(course.active ? "הקורס הושבת." : "הקורס הופעל.");
     } catch (error) {
       notify(error instanceof Error ? `עדכון הקורס נכשל: ${error.message}` : "עדכון הקורס נכשל. נסו שוב.");
-    }
-  };
-
-  const handleToggleStudentActive = async (student: Student) => {
-    try {
-      await setStudentActive(student.id, !student.active);
-      await refreshData();
-      notify(student.active ? "התלמיד/ה הושבת/ה." : "התלמיד/ה הופעל/ה.");
-    } catch (error) {
-      notify(error instanceof Error ? `עדכון התלמיד נכשל: ${error.message}` : "עדכון התלמיד נכשל. נסו שוב.");
     }
   };
 
@@ -705,7 +697,7 @@ export default function Home() {
     const roster = data.students.filter(s => ((s.active && s.courseId === courseId) || logs.some(l => l.studentId === s.id)) && (studentId === 'all' || studentId === s.id)).sort((a,b) => a.name.localeCompare(b.name,'he'));
     return <div className="space-y-2">{roster.filter(s => !exceptions || !logs.some(l => l.studentId === s.id && l.status === 'Present' && !l.notes)).map(student => {
       const log = logs.find(l => l.studentId === student.id);
-      return <AttendanceStudentRow key={student.id} log={log} student={student} onViewCard={() => handleOpenQuickCard(student)} onOpen={() => log ? handleOpenAttendanceModal(log.id) : handleOpenQuickCard(student)} onStatusChange={async status => {
+      return <AttendanceStudentRow key={student.id} log={log} student={student} onViewCard={() => handleOpenQuickCard({ ...student, courseId })} onOpen={() => log ? handleOpenAttendanceModal(log.id) : handleOpenQuickCard(student)} onStatusChange={async status => {
         if (log) await handleQuickStatusChange(log.id,status);
         else { attendanceWrites.current += 1; try { await addStudentAttendance(student,date,status); await refreshData(); } finally { attendanceWrites.current -= 1; } }
       }}/>;
@@ -844,6 +836,20 @@ export default function Home() {
   const selectedStudent = selectedLog
     ? data.students.find((student) => student.id === selectedLog.studentId) ?? null
     : null;
+
+  const firstActiveCourseId = data.courses.find(course => course.active)?.id ?? "";
+  const addToCourseId = studentCourse === "all" ? firstActiveCourseId : studentCourse;
+  const renderStudent = (student: Student) => (
+    <StudentRow
+      key={student.id}
+      student={student}
+      course={data.courses.find(course => course.id === student.courseId)}
+      onHistory={() => handleOpenQuickCard(student)}
+      onEdit={() => handleOpenModal({ type: "student", student })}
+      onChanges={() => handleOpenModal({ type: "student-changes", student })}
+      onEnrollment={() => handleOpenModal({ type: "enrollment", student })}
+    />
+  );
 
   return (
     <Layout
@@ -988,7 +994,7 @@ export default function Home() {
                       </div>
 
                       <div className="mt-5 flex items-center gap-2">
-                        {studentCount === 0 ? (
+                        {studentCount === 0 && !startedToday ? (
                           <button
                             type="button"
                             onClick={() =>
@@ -1166,7 +1172,7 @@ export default function Home() {
                 onClick={() =>
                   handleOpenModal({
                     type: "import",
-                    initialCourseId: studentCourse === "all" ? data.courses[0]?.id : studentCourse,
+                    initialCourseId: addToCourseId,
                   })
                 }
                 className="min-h-11 rounded-xl border border-white/20 bg-white/10 hover:bg-white/15 px-3 text-xs font-extrabold text-white transition"
@@ -1197,7 +1203,7 @@ export default function Home() {
               onChange={(e) => setStudentCourse(e.target.value)}
               className="min-h-11 max-w-[130px] sm:max-w-[180px] shrink-0 truncate rounded-xl border border-white/14 bg-[#005580] px-3 text-xs font-bold text-white"
             >
-              <option value="all">כל הכיתות</option>
+              <option value="all">כל הכיתות הפעילות</option>
               {data.courses.map((course) => (
                 <option key={course.id} value={course.id}>
                   {course.name}{course.active ? "" : " (בארכיון)"}
@@ -1208,7 +1214,7 @@ export default function Home() {
 
           {(() => {
             const courseFiltered = data.students.filter(
-              (s) => studentCourse === "all" ? data.courses.some(c => c.id === s.courseId && (showInactiveStudents || c.active)) : s.courseId === studentCourse
+              (s) => studentCourse === "all" ? data.courses.some(c => c.id === s.courseId && c.active) : s.courseId === studentCourse
             );
             const activeCount = courseFiltered.filter((s) => s.active).length;
             const inactiveCount = courseFiltered.length - activeCount;
@@ -1228,17 +1234,16 @@ export default function Home() {
 
             return (
               <>
-                <div className="flex items-center justify-between text-xs font-bold text-[#B8D8E6] px-1">
-                  <span>
-                    מציג {displayed.length} תלמידים{showInactiveStudents ? "" : " פעילים"} {inactiveCount > 0 && !showInactiveStudents ? "(" + inactiveCount + " לא פעילים מוסתרים)" : ""}
-                  </span>
-                  {inactiveCount > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-bold text-[#B8D8E6]">
+                  <span>{displayed.length} תלמידים{showInactiveStudents ? "" : " פעילים"}</span>
+                  {(inactiveCount > 0 || showInactiveStudents) && (
                     <button
                       type="button"
+                      aria-pressed={showInactiveStudents}
                       onClick={() => setShowInactiveStudents((prev) => !prev)}
-                      className="text-xs underline hover:text-white transition"
+                      className="min-h-11 rounded-xl border border-white/25 px-3 text-xs text-white hover:bg-white/10"
                     >
-                      {showInactiveStudents ? "הסתר תלמידים לא פעילים" : "הצג גם " + inactiveCount + " לא פעילים"}
+                      {showInactiveStudents ? "הצגת פעילים בלבד" : `הצגת עוזבים ולא פעילים (${inactiveCount})`}
                     </button>
                   )}
                 </div>
@@ -1249,48 +1254,13 @@ export default function Home() {
                       לא נמצאו תלמידים התואמים את הסינון.
                     </div>
                   ) : (
-                    displayed.map((student) => (
-                <div
-                  key={student.id}
-                  className="flex min-h-14 w-full items-center justify-between gap-3 rounded-2xl border border-white/14 bg-[#005580] px-4 py-3"
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenQuickCard(student)}
-                      aria-label="כרטיס תלמיד"
-                      className="flex min-h-11 shrink-0 items-center justify-center rounded-xl border border-white/30 px-2 text-xs font-bold text-white"
-                    >
-                      היסטוריה
-                    </button>
-                    <div className="min-w-0 flex-1">
-                      <p dir="auto" className="break-words font-bold text-white">
-                        {student.name}
-                      </p>
-                      <p className="truncate text-xs text-[#B8D8E6]">
-                        {student.active ? "פעיל" : "לא פעיל"}
-                      </p>
-                    </div>
-                  </div>
-                  <StudentActions
-                    student={student}
-                    onEdit={() =>
-                      handleOpenModal({
-                        type: "student",
-                        student,
-                        initialCourseId: studentCourse === "all" ? student.courseId : studentCourse,
-                      })
-                    }
-                    onToggleActive={() => void handleToggleStudentActive(student)}
-                  />
+                    displayed.map(renderStudent)
+                  )}
                 </div>
-              ))
-            )}
-          </div>
-        </>
-      );
-    })()}
-  </section>
+              </>
+            );
+          })()}
+        </section>
       )}
 
       {/* TAB: HISTORY */}
@@ -1340,12 +1310,14 @@ export default function Home() {
             >
               <option value="all">כל התלמידים</option>
               {data.students
-                .filter(student => student.active || data.attendance.some(l => l.studentId === student.id))
-                .filter((student) => historyCourse === "all" ? data.courses.some(c => c.active && c.id === student.courseId) : student.courseId === historyCourse || data.attendance.some(l => l.courseId === historyCourse && l.studentId === student.id))
+                .filter(student => {
+                  const matches = (id: string) => historyCourse === "all" ? data.courses.some(c => c.active && c.id === id) : id === historyCourse;
+                  return matches(student.courseId) || data.attendance.some(l => l.studentId === student.id && matches(l.courseId));
+                })
                 .sort((a, b) => a.name.localeCompare(b.name, "he"))
                 .map((student) => (
                   <option key={student.id} value={student.id}>
-                    {student.name}
+                    {student.name}{!student.active && (student.leftAt ? " (עזב/ה)" : " (לא פעיל)")}
                   </option>
                 ))}
             </select>
@@ -1434,13 +1406,14 @@ export default function Home() {
                     return (
                       <div key={log.id} className="space-y-1">
                         <p className="px-1 text-[11px] font-bold text-[#B8D8E6]">
+                          {historyCourse === "all" && <>{data.courses.find(c => c.id === log.courseId)?.name} · </>}
                           {formatLocalDate(log.date, { day: "numeric", month: "long", year: "numeric" })} · {log.time}
                         </p>
                         <AttendanceStudentRow
                           log={log}
                           student={student}
                           onOpen={() => handleOpenAttendanceModal(log.id)}
-                          onViewCard={() => handleOpenQuickCard(student)}
+                          onViewCard={() => handleOpenQuickCard({ ...student, courseId: log.courseId })}
                           onStatusChange={(status) => handleQuickStatusChange(log.id, status)}
                         />
                       </div>
@@ -1622,7 +1595,7 @@ export default function Home() {
                   onClick={() =>
                     handleOpenModal({
                       type: "import",
-                      initialCourseId: studentCourse === "all" ? data.courses[0]?.id : studentCourse,
+                      initialCourseId: addToCourseId,
                     })
                   }
                 />
@@ -1714,36 +1687,7 @@ export default function Home() {
                     </button>
                   </div>
                   <div className="space-y-2">
-                    {data.students.map((student) => (
-                      <div
-                        key={student.id}
-                        className="flex min-h-14 w-full items-center justify-between gap-3 rounded-2xl border border-white/14 bg-[#005580] px-4 py-3"
-                      >
-                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenQuickCard(student)}
-                            aria-label="כרטיס תלמיד"
-                            className="flex min-h-11 shrink-0 items-center justify-center rounded-xl border border-white/30 px-2 text-xs font-bold text-white"
-                          >
-                            ℹ️
-                          </button>
-                          <div className="min-w-0 flex-1">
-                            <p dir="auto" className="break-words font-bold text-white">
-                              {student.name}
-                            </p>
-                            <p className="break-words text-xs text-[#B8D8E6]">
-                              {data.courses.find((c) => c.id === student.courseId)?.name || ""}
-                            </p>
-                          </div>
-                        </div>
-                        <StudentActions
-                          student={student}
-                          onEdit={() => handleOpenModal({ type: "student", student })}
-                            onToggleActive={() => void handleToggleStudentActive(student)}
-                        />
-                      </div>
-                    ))}
+                    {data.students.map(renderStudent)}
                   </div>
                 </div>
               )}
@@ -1870,9 +1814,9 @@ export default function Home() {
             ),
             ...customTasks.filter((t) => t.courseId === quickCardStudent.courseId),
           ]}
-          submissions={submissions.filter((s) => s.studentId === quickCardStudent.id)}
+          submissions={submissions.filter((s) => s.studentId === quickCardStudent.id && s.courseId === quickCardStudent.courseId)}
           onToggleTask={(taskId, completed) =>
-            handleToggleSubmission(quickCardStudent.id, taskId, completed)
+            handleToggleSubmission(quickCardStudent.id, taskId, completed, quickCardStudent.courseId)
           }
           onViewHistory={() => { setQuickCardStudent(null); setActiveSessionCourseId(null); setHistoryCourse(quickCardStudent.courseId); setHistoryStudent(quickCardStudent.id); setHistoryDate(''); setTab('history'); window.scrollTo({top:0}); }}
           onClose={closeQuickCard}
@@ -1901,7 +1845,7 @@ export default function Home() {
         <AddStudentBottomSheet
           courses={data.courses}
           students={data.students}
-          initialCourseId={studentCourse === "all" ? data.courses[0]?.id ?? "" : studentCourse}
+          initialCourseId={addToCourseId}
           onClose={closeStudentAddSheet}
           onSaved={refreshData}
         />
@@ -1934,6 +1878,23 @@ export default function Home() {
           await refreshData(); setScheduleCourse(null); notify('לוח המפגשים נשמר לכל המורים.');
         }}/>}
 
+      {modal?.type === "student-changes" && (
+        <StudentChangesModal student={modal.student} onClose={closeModal} />
+      )}
+
+      {modal?.type === "enrollment" && (
+        <EnrollmentModal
+          student={modal.student}
+          course={data.courses.find(c => c.id === modal.student.courseId)}
+          onClose={closeModal}
+          onSaved={async () => {
+            await refreshData();
+            closeModal();
+            notify(modal.student.active ? "העזיבה נשמרה. היסטוריית הנוכחות זמינה ברשימת העוזבים." : "השם חזר לרשימת הנוכחות.");
+          }}
+        />
+      )}
+
       {modal?.type === "student" && (
         <Modal
           title={modal.student ? "עריכת פרטי תלמיד/ה" : "הוספת תלמיד/ה"}
@@ -1942,15 +1903,16 @@ export default function Home() {
           <StudentForm
             courses={data.courses}
             student={modal.student}
-            initialCourseId={modal.initialCourseId ?? data.courses[0]?.id ?? ""}
+            initialCourseId={modal.initialCourseId ?? firstActiveCourseId}
             onSave={async (name, email, courseId) => {
               await saveStudent({
+                ...modal.student,
                 id: modal.student?.id ?? makeId(),
                 name,
                 email,
                 courseId,
                 active: modal.student?.active ?? true,
-              });
+              }, modal.student);
               await refreshData();
               closeModal();
             }}
@@ -1962,7 +1924,7 @@ export default function Home() {
         <AddStudentBottomSheet
           courses={data.courses}
           students={data.students}
-          initialCourseId={modal.initialCourseId ?? (studentCourse === "all" ? data.courses[0]?.id ?? "" : studentCourse)}
+          initialCourseId={modal.initialCourseId ?? addToCourseId}
           onClose={closeModal}
           onSaved={refreshData}
         />
@@ -2122,13 +2084,22 @@ function StudentForm({
 }) {
   const [name, setName] = useState(student?.name ?? "");
   const [email, setEmail] = useState(student?.email ?? "");
-  const [courseId, setCourseId] = useState(student?.courseId ?? initialCourseId);
+  const [selectedCourseId, setCourseId] = useState(student?.courseId ?? initialCourseId);
+  const [confirmTransfer, setConfirmTransfer] = useState(false);
+  const availableCourses = courses.filter(c => c.id === student?.courseId || (c.active && !student?.leftAt));
+  const destination = availableCourses.find(c => c.id === selectedCourseId);
+  const courseId = destination?.id ?? "";
+  const origin = courses.find(c => c.id === student?.courseId);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
+  const save = async (confirmed = false) => {
     if (!name.trim() || !courseId || saving) return;
+    if (student && courseId !== student.courseId && !confirmed) {
+      setError("");
+      setConfirmTransfer(true);
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -2140,22 +2111,51 @@ function StudentForm({
     }
   };
 
+  if (confirmTransfer && student && destination) {
+    return (
+      <div className="space-y-4 text-sm">
+        <p role="status" className="break-words text-base font-bold">
+          להעביר את <bdi>{student.name}</bdi> מכיתה ״{origin?.name}״ לכיתה ״{destination.name}״?
+        </p>
+        <p>דיווחי הנוכחות הקודמים יישארו בכיתה המקורית. {student.active
+          ? "השם יופיע ברשימות הנוכחות החדשות בכיתת היעד."
+          : "כדי לחזור לרשימת הנוכחות יש להפעיל מחדש אחרי ההעברה."}</p>
+        {error && <p role="alert" className="font-bold text-red-800">{error}</p>}
+        <div className="flex gap-2">
+          <button autoFocus type="button" disabled={saving} onClick={() => { setConfirmTransfer(false); setError(""); }}
+            className="min-h-12 rounded-xl border border-slate-300 px-5 font-bold">ביטול</button>
+          <button type="button" disabled={saving} onClick={() => void save(true)}
+            className="min-h-12 flex-1 rounded-xl bg-[#005580] px-3 font-extrabold text-white disabled:opacity-60">
+            {saving ? "שומר..." : "אישור העברה"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <form onSubmit={(e) => void submit(e)} className="space-y-4">
+    <form onSubmit={(e) => { e.preventDefault(); void save(); }} className="space-y-4">
       <label className="block text-xs font-bold text-[#475569]">
         כיתה
         <select
+          required
+          autoFocus
+          disabled={saving || !!student?.leftAt}
           value={courseId}
-          onChange={(e) => setCourseId(e.target.value)}
+          onChange={(e) => { setConfirmTransfer(false); setCourseId(e.target.value); }}
           className="mt-1 w-full rounded-xl border border-[#CBD5E1] p-2.5 text-sm font-semibold"
         >
-          {courses.map((c) => (
+          {!courseId && <option value="">בחירת כיתה פעילה</option>}
+          {availableCourses.map((c) => (
             <option key={c.id} value={c.id}>
-              {c.name}
+              {c.name}{!c.active && " (בארכיון)"}
             </option>
           ))}
         </select>
       </label>
+      {student?.leftAt && (
+        <p className="text-sm text-slate-600">לפני העברה לכיתה אחרת יש לבחור ״חזרה לקורס״ ברשימת התלמידים.</p>
+      )}
       <label className="block text-xs font-bold text-[#475569]">
         שם מלא
         <input
@@ -2188,61 +2188,6 @@ function StudentForm({
   );
 }
 
-function StudentActions({
-  student,
-  onEdit,
-  onToggleActive,
-}: {
-  student: Student;
-  onEdit: () => void;
-  onToggleActive: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="relative">
-      <button
-        type="button"
-        aria-label="תפריט אפשרויות"
-        onClick={() => setOpen((prev) => !prev)}
-        className="min-h-10 rounded-xl bg-[#002B45] px-3 text-xs font-bold text-[#B8D8E6]"
-      >
-        •••
-      </button>
-      {open && (
-        <div className="absolute left-0 top-11 z-20 w-40 rounded-2xl border border-white/14 bg-[#002B45] p-2 shadow-lg">
-          <button
-            type="button"
-            onClick={() => {
-              onEdit();
-              setOpen(false);
-            }}
-            className="block w-full rounded-xl px-3 py-2 text-right text-xs font-bold text-white hover:bg-[#005580]"
-          >
-            עריכה
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onToggleActive();
-              setOpen(false);
-            }}
-            className="block w-full rounded-xl px-3 py-2 text-right text-xs font-bold text-[#B8D8E6] hover:bg-[#005580]"
-          >
-            {student.active ? "השבתה" : "הפעלה"}
-          </button>
-          <button
-            type="button"
-            onClick={() => setOpen(false)}
-            className="block w-full rounded-xl px-3 py-2 text-right text-xs font-bold text-[#B8D8E6]"
-          >
-            סגירה
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function AddStudentBottomSheet({
   courses,
   students,
@@ -2257,7 +2202,9 @@ function AddStudentBottomSheet({
   onSaved: () => Promise<void>;
 }) {
   const [mode, setMode] = useState<"batch" | "single">("batch");
-  const [courseId, setCourseId] = useState(initialCourseId);
+  const [selectedCourseId, setCourseId] = useState(initialCourseId);
+  const activeCourses = courses.filter(c => c.active);
+  const courseId = activeCourses.some(c => c.id === selectedCourseId) ? selectedCourseId : "";
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [batchText, setBatchText] = useState("");
@@ -2363,11 +2310,13 @@ function AddStudentBottomSheet({
           <label className="block text-xs font-extrabold text-[#005580]">
             🎯 שיוך לכיתה / קורס יעד:
             <select
+              disabled={isImporting}
               value={courseId}
               onChange={(e) => setCourseId(e.target.value)}
               className="mt-1.5 w-full rounded-xl border border-[#00A6A6]/40 bg-white p-2.5 text-sm font-bold text-[#002B45] shadow-sm focus:border-[#00A6A6] focus:outline-none"
             >
-              {courses.map((c) => (
+              {!courseId && <option value="">בחירת כיתה פעילה</option>}
+              {activeCourses.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
                 </option>
@@ -2375,7 +2324,9 @@ function AddStudentBottomSheet({
             </select>
           </label>
           <p className="mt-1 text-[11px] font-semibold text-[#005580]">
-            כל התלמידים ברשימה ישויכו ישירות לכיתה זו בלחיצת כפתור אחת.
+            {courseId ? "כל התלמידים ברשימה ישויכו לכיתה זו." : activeCourses.length
+              ? "הכיתה בארכיון. יש לבחור כיתה פעילה להוספת תלמידים."
+              : "כדי להוסיף תלמידים יש ליצור כיתה או לשחזר כיתה מהארכיון."}
           </p>
         </div>
 
@@ -2469,7 +2420,7 @@ function AddStudentBottomSheet({
 
             <button
               type="submit"
-              disabled={preview.ready.length === 0 || isImporting}
+              disabled={!courseId || preview.ready.length === 0 || isImporting}
               className={`${primaryButton} w-full disabled:opacity-50`}
             >
               {isImporting
@@ -2505,7 +2456,7 @@ function AddStudentBottomSheet({
             </label>
             <button
               type="submit"
-              disabled={!name.trim() || isImporting}
+              disabled={!courseId || !name.trim() || isImporting}
               className={`${primaryButton} w-full disabled:opacity-50`}
             >
               {isImporting ? "שומר..." : "שמירת תלמיד חדש"}
