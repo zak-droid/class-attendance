@@ -1,18 +1,27 @@
-name: Supabase Keep-Alive
+name: Supabase Database Activity
 
 on:
   schedule:
-    # רץ אוטומטית כל 3 ימים בשעה 06:00 UTC
-    - cron: '0 6 */3 * *'
-  workflow_dispatch: # מאפשר הפעלה ידנית מתי שרוצים
+    # Three database reads per day help keep the free project active.
+    - cron: '7 2,10,18 * * *'
+  workflow_dispatch:
 
 jobs:
-  ping:
+  check-database:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Supabase Database
+      - name: Read a row through the database API
+        env:
+          SUPABASE_URL: https://yjztwkabtooxxedrqmrq.supabase.co
+          SUPABASE_PUBLISHABLE_KEY: sb_publishable_nk_U2ZoSiQ-oRvg5sVlsFA_OLPLh-cj
         run: |
-          response=$(curl -s -o /dev/null -w "%{http_code}" \
-            -H "apikey: sb_publishable_nk_U2ZoSiQ-oRvg5sVlsFA_OLPLh-cj" \
-            "https://yjztwkabtooxxedrqmrq.supabase.co/rest/v1/")
-          echo "Supabase response code: $response"
+          set -euo pipefail
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --connect-timeout 10 --max-time 30 --retry 2 --retry-delay 5 \
+            --header "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+            "$SUPABASE_URL/rest/v1/courses?select=id&limit=1")
+          echo "Supabase courses query: HTTP $status"
+          if [ "$status" != "200" ]; then
+            echo "::error::Supabase database request failed (HTTP $status)"
+            exit 1
+          fi
